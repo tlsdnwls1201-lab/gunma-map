@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>군마 여행 지도 · 프로토타입</title>
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div id="map"></div>
+
+<aside id="side">
+  <header class="brand">
+    <div class="logo" aria-hidden="true">
+      <svg viewBox="0 0 24 24"><path d="M4 13h16a8 6 0 0 1-16 0z"/><path d="M9 3c-1.2 2 1.2 3 0 5M12 3c-1.2 2 1.2 3 0 5M15 3c-1.2 2 1.2 3 0 5"/></svg>
+    </div>
+    <div>
+      <h1>군마 여행 지도</h1>
+      <p>관광 설문 데이터 × 일정 자동 생성 · 프로토타입</p>
+    </div>
+  </header>
+
+  <nav class="tabs">
+    <button data-tab="data" class="on">데이터 지도</button>
+    <button data-tab="plan">일정 만들기</button>
+    <button data-tab="trip">내 일정</button>
+  </nav>
+
+  <div class="panes">
+
+    <!-- 1. 설문 데이터 지도 -->
+    <section id="pane-data" class="pane">
+      <p class="note"><b>샘플 데이터</b> 실제 설문과 같은 항목으로 만든 가상 응답 30,000건입니다. 대회에서 데이터를 받으면 <code>data/survey_sample.csv</code>만 바꾸면 됩니다.</p>
+      <div class="filters">
+        <label class="fld inline"><span>조사 연도</span>
+          <select id="f-year">
+            <option value="all">전체 (2021–2025)</option>
+            <option>2021</option><option>2022</option><option>2023</option><option>2024</option><option>2025</option>
+          </select>
+        </label>
+        <div class="fld"><span>기둥 색으로 볼 항목</span>
+          <div class="seg" id="f-metric">
+            <button data-v="count" class="on">응답 수</button>
+            <button data-v="sat">만족도</button>
+            <button data-v="spend">소비액</button>
+            <button data-v="revisit">재방문</button>
+          </div>
+        </div>
+      </div>
+      <div class="tiles" id="tiles"></div>
+      <div class="legend" id="legend"></div>
+      <h3>지역별 순위 <small id="rank-cap"></small></h3>
+      <ol class="rank" id="rank"></ol>
+    </section>
+
+    <!-- 2. 일정 만들기 -->
+    <section id="pane-plan" class="pane" hidden>
+      <div class="scope"><span>대상 지역</span><b>草津温泉</b><em>구사쓰 온천 · 프로토타입 범위</em></div>
+
+      <div class="row2">
+        <label class="fld"><span>도착 시각</span><input type="time" id="p-arrive" value="10:00"></label>
+        <label class="fld"><span>인원</span><input type="number" id="p-party" min="1" max="8" value="2"></label>
+      </div>
+      <p class="hint">도착 지점은 草津温泉バスターミナル(버스터미널)로 고정했습니다.</p>
+
+      <div class="fld"><span>예산</span>
+        <div class="seg" id="p-budget">
+          <button data-v="1">절약</button><button data-v="2" class="on">보통</button><button data-v="3">여유</button>
+        </div>
+      </div>
+      <div class="fld"><span>걷기 먼 구간의 이동 수단</span>
+        <div class="seg" id="p-ride">
+          <button data-v="bus" class="on">순환버스</button><button data-v="taxi">택시</button>
+        </div>
+      </div>
+      <div class="fld"><span>취향 <small>여러 개 선택 가능</small></span>
+        <div class="chips" id="p-tags">
+          <button data-v="nature">자연·산책</button>
+          <button data-v="culture">역사·문화</button>
+          <button data-v="gourmet">미식</button>
+          <button data-v="onsen">온천 문화</button>
+          <button data-v="fun">체험·쇼</button>
+        </div>
+      </div>
+
+      <div class="fld"><span>시간 블록 <small>블록마다 맞는 장소를 채웁니다</small></span>
+        <div class="presets">
+          <button data-preset="day" class="on">당일치기</button>
+          <button data-preset="stay">숙박 (체크인 포함)</button>
+        </div>
+        <div id="blocks"></div>
+        <button id="blk-add" class="ghost">+ 블록 추가</button>
+      </div>
+
+      <button id="go" class="primary">일정 자동 생성</button>
+    </section>
+
+    <!-- 3. 생성된 일정 -->
+    <section id="pane-trip" class="pane" hidden>
+      <div id="trip-empty" class="empty">
+        <p>아직 만든 일정이 없습니다.</p>
+        <button class="primary" data-goto="plan">일정 만들러 가기</button>
+      </div>
+      <div id="trip-body" hidden></div>
+    </section>
+
+  </div>
+</aside>
+
+<div id="detail" hidden></div>
+<div id="basemap" class="seg float">
+  <button data-v="pale" class="on">지도</button><button data-v="photo">항공사진</button>
+</div>
+<div id="nowchip" hidden></div>
+<div id="tooltip" hidden></div>
+
+<script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
