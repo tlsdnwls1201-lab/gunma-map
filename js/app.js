@@ -355,9 +355,36 @@ function overview(duration = 1200) {
   map.fitBounds(b, { padding: { top: 100, bottom: 90, left: 70, right: 70 }, pitch: 46, bearing: -20, maxZoom: 16.2, duration, freezeElevation: true });
 }
 
-// 동선 재생: 점이 길을 따라 시간 순서대로 움직인다
+// 동선 재생: 가까이 확대한 채 점을 따라가고, 들르는 곳마다 정보 팝업을 띄운다
 let playToken = 0;
+const FOLLOW = { zoom: 17.2, pitch: 60, bearing: -20 }; // 걸어서 이동할 때 따라가는 시점
+const RIDE_ZOOM = 16.5; // 버스·택시는 빨리 지나가므로 조금 멀리서 본다
+const DWELL = 3000;     // 들른 곳에서 팝업을 보여 주는 시간(ms)
 const tick = (fn) => (document.hidden ? setTimeout(() => fn(performance.now()), 16) : requestAnimationFrame(fn));
+
+// 재생 중에 지도를 직접 만지면 그 구간에서는 따라가기를 멈추고, 다음 구간에서 다시 따라간다
+let following = false;
+for (const ev of ['pointerdown', 'wheel']) mapEl.addEventListener(ev, () => { following = false; }, { capture: true, passive: true });
+
+// 따라가기 시점으로 카메라를 옮긴다. 이미 그 자리면 바로 넘어간다.
+// 지형 위에서는 easeTo가 도착 지점을 화면 가운데에 정확히 놓지 못하므로(높이 차이만큼 어긋난다) 프레임마다 직접 옮긴다.
+function aim(center, zoom, ms, my) {
+  following = true;
+  const c0 = map.getCenter(), z0 = map.getZoom(), p0 = map.getPitch(), b0 = map.getBearing();
+  const turn = ((FOLLOW.bearing - b0 + 540) % 360) - 180;
+  if (Math.hypot(c0.lng - center[0], c0.lat - center[1]) < 2e-5 && Math.abs(z0 - zoom) < 0.02 && Math.abs(p0 - FOLLOW.pitch) < 0.5 && Math.abs(turn) < 0.5) return Promise.resolve();
+  const mix = (a, b, e) => a + (b - a) * e;
+  return new Promise((done) => {
+    const t0 = performance.now();
+    const step = (now) => {
+      if (my !== playToken || !following) return done();
+      const f = Math.max(0, Math.min(1, (now - t0) / ms)), e = f < 0.5 ? 2 * f * f : 1 - (2 - 2 * f) ** 2 / 2;
+      map.jumpTo({ center: [mix(c0.lng, center[0], e), mix(c0.lat, center[1], e)], zoom: mix(z0, zoom, e), pitch: mix(p0, FOLLOW.pitch, e), bearing: b0 + turn * e });
+      f < 1 ? tick(step) : done();
+    };
+    tick(step);
+  });
+}
 
 function moveAlong(coords, ms, my) {
   const seg = [];
@@ -368,13 +395,21 @@ function moveAlong(coords, ms, my) {
   }
   return new Promise((done) => {
     const t0 = performance.now();
+    let cam = coords[0], last = t0;
     const step = (now) => {
       if (my !== playToken) return done();
-      const f = Math.min(1, (now - t0) / ms);
+      const f = Math.max(0, Math.min(1, (now - t0) / ms));
       let d = f * total, i = 0;
       while (i < seg.length - 1 && d > seg[i]) d -= seg[i++];
       const r = seg[i] ? Math.min(1, d / seg[i]) : 0, a = coords[i], b = coords[i + 1];
-      mover.setLngLat([a[0] + (b[0] - a[0]) * r, a[1] + (b[1] - a[1]) * r]);
+      const pos = [a[0] + (b[0] - a[0]) * r, a[1] + (b[1] - a[1]) * r];
+      mover.setLngLat(pos);
+      if (following) { // 점보다 살짝 늦게 따라가서 모퉁이에서 화면이 덜컥 꺾이지 않게 한다
+        const k = 1 - Math.exp(-Math.max(0, now - last) / 170);
+        cam = [cam[0] + (pos[0] - cam[0]) * k, cam[1] + (pos[1] - cam[1]) * k];
+        map.jumpTo({ center: cam });
+      }
+      last = now;
       f < 1 ? tick(step) : done();
     };
     tick(step);
@@ -388,40 +423,118 @@ function markNow(i) {
 }
 const chip = (text) => { $('#nowchip').textContent = text || ''; $('#nowchip').hidden = !text; };
 
+// 들른 곳 위에 뜨는 정보 팝업
+let pop = null;
+const hidePop = () => { pop?.remove(); pop = null; };
+
+function showPop(i, ms) {
+  hidePop();
+  const p = state.plan, it = p.items[i], pl = it.place, c = CATS[pl.cat], next = p.items[i + 1];
+  const visit = it.kind === 'visit';
+  const tag = visit ? `${c.label} · ${visitNo(i)}번째` : it.kind === 'start' ? '출발' : '일정 끝';
+  const when = visit ? `${fmt(it.arr)}–${fmt(it.dep)}` : `${fmt(it.arr)} 도착`;
+  const note = visit ? pl.desc
+    : it.kind === 'start' ? '여기서 일정을 시작합니다.'
+    : pl.cat === 'hotel' ? '숙소로 돌아와 일정을 마칩니다.' : '터미널로 돌아와 일정을 마칩니다.';
+  const facts = !visit ? []
+    : pl.cat === 'hotel' ? [['체크인', pl.checkin + '부터'], ['체크아웃', pl.checkout + '까지'], ['요금', pl.feeText]]
+    : [['머무는 시간', `${it.dep - it.arr}분`], ['운영', pl.hoursText], ['요금', pl.feeText]];
+
+  const el = document.createElement('div');
+  el.className = 'mk-pop';
+  el.innerHTML = `<div class="pop" style="--c:${c.color}">
+    <div class="ph"><span class="cat"><i class="${dark(pl.cat).trim()}">${ICON[pl.cat]}</i>${tag}</span><time>${when}</time></div>
+    <b class="nm">${esc(pl.name)}</b><span class="ko">${pl.ko}</span>
+    <p>${note}</p>
+    ${facts.length ? `<dl>${facts.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>` : ''}
+    ${it.late ? '<span class="late">영업 종료 시각을 넘깁니다</span>' : ''}
+    ${next ? `<div class="nx">${ICON[next.leg.mode]}<span>다음 · ${MODE[next.leg.mode]} ${next.leg.min}분 → ${esc(next.place.name)}</span></div>` : ''}
+    <i class="bar" style="animation-duration:${ms}ms"></i></div>`;
+  pop = new maplibregl.Marker({ element: el, anchor: 'bottom', offset: [0, state.mascot ? -58 : -24], opacityWhenCovered: '1' }).setLngLat([pl.lng, pl.lat]).addTo(map);
+}
+
 async function play() {
   if (state.playing) return stopPlay();
   const p = state.plan, my = ++playToken;
+  const stale = () => my !== playToken;
+  const at = (it) => [it.place.lng, it.place.lat];
   state.playing = true;
   closeDetail();
+  mapEl.classList.add('playing');
   $('#a-play').classList.add('on');
   $('#a-play').innerHTML = ICON.stop + '재생 멈춤';
-  overview(900);
-  mover.setLngLat([p.items[0].place.lng, p.items[0].place.lat]).addTo(map);
+
+  mover.setLngLat(at(p.items[0])).addTo(map);
   markNow(0);
   chip(`${fmt(p.items[0].arr)} ${p.items[0].place.name} 도착`);
-  await sleep(1200);
-  for (let i = 1; i < p.items.length && my === playToken; i++) {
-    const it = p.items[i], prev = p.items[i - 1];
+  await aim(at(p.items[0]), FOLLOW.zoom, 1500, my);
+  if (stale()) return;
+  chip('');
+  showPop(0, DWELL * 0.7);
+  await sleep(DWELL * 0.7);
+
+  for (let i = 1; i < p.items.length && !stale(); i++) {
+    const it = p.items[i], prev = p.items[i - 1], ride = it.leg.mode !== 'walk';
+    hidePop();
     chip(`${fmt(prev.dep)} ${prev.place.name} → ${it.place.name} · ${MODE[it.leg.mode]} ${it.leg.min}분`);
-    await moveAlong(it.leg.geom, Math.max(900, Math.min(3200, it.leg.km * 2600)), my);
-    if (my !== playToken) return;
+    if (it.leg.km > 0.02) {
+      await aim(at(prev), ride ? RIDE_ZOOM : FOLLOW.zoom, 600, my);
+      if (stale()) return;
+      mapEl.classList.add('walking');
+      await moveAlong(it.leg.geom, Math.max(1800, Math.min(9000, it.leg.km * (ride ? 6000 : 9000))), my);
+      mapEl.classList.remove('walking');
+      if (stale()) return;
+    }
     markNow(i);
-    chip(`${fmt(it.arr)} ${it.place.name}` + (it.kind === 'visit' ? ` · ${CATS[it.place.cat].label} ${it.dep - it.arr}분` : ' · 일정 끝'));
-    await sleep(1000);
+    await aim(at(it), FOLLOW.zoom, 600, my);
+    if (stale()) return;
+    chip('');
+    showPop(i, DWELL);
+    await sleep(DWELL);
   }
-  if (my === playToken) stopPlay();
+  if (stale()) return;
+  stopPlay();
+  overview(1600); // 다 돌았으면 전체 동선으로 돌아간다
 }
 
 function stopPlay() {
   playToken++;
   if (!state.playing) return;
   state.playing = false;
+  following = false;
   mover.remove();
+  hidePop();
   chip('');
   markNow(-1);
+  mapEl.classList.remove('playing', 'walking');
   const b = $('#a-play');
   if (b) { b.classList.remove('on'); b.innerHTML = ICON.play + '동선 재생'; }
 }
+
+// 지형 높이는 화면을 그릴 때 갱신되는데 HTML 마커는 그보다 먼저 자리를 잡는다.
+// 그래서 카메라가 멈춘 직후에는 마커가 한 프레임 전 높이에 남는다 → 그린 뒤 높이가 달라졌으면 자리를 다시 계산한다.
+let syncedElev = null;
+map.on('render', () => {
+  const e = map.transform.elevation;
+  if (syncedElev !== null && Math.abs(e - syncedElev) < 0.05) return;
+  syncedElev = e;
+  for (const m of [...poiMarkers.values(), ...areaMarkers.values(), ...stopMarkers, mover, pop]) m?.setLngLat(m.getLngLat());
+});
+
+// ── 군마현 마스코트 ぐんまちゃん 테마 ─────────────────────────────
+// assets/gunmachan.png 파일이 있을 때만 곳곳에 넣는다. 파일이 없으면 아무것도 바뀌지 않는다.
+const MASCOT = 'assets/gunmachan.png';
+const gm = (cls) => `<img class="gm ${cls}" src="${MASCOT}" alt="ぐんまちゃん">`;
+const gmProbe = new Image();
+gmProbe.onload = () => {
+  state.mascot = true;
+  document.body.classList.add('gm-on');
+  $('.brand .logo').innerHTML = gm('gm-logo');                       // 제목 옆
+  $('#trip-empty').insertAdjacentHTML('afterbegin', gm('gm-empty')); // 일정이 아직 없을 때
+  mover.getElement().innerHTML = gm('gm-walk');                      // 동선 재생에서 길을 따라 걷는다 (팝업은 말풍선이 된다)
+  $('#side').insertAdjacentHTML('beforeend', '<p class="gm-credit">ぐんまちゃん ©群馬県 · 비공식 프로토타입</p>');
+};
+gmProbe.src = MASCOT;
 
 // ── 장소 상세 ────────────────────────────────────────────────
 function openPlace(id, move = true) {
@@ -635,11 +748,11 @@ $('#go').addEventListener('click', () => state.ready && runPlan(false));
 
 $('#pane-trip').addEventListener('click', (e) => {
   if (e.target.closest('[data-goto]')) return setTab('plan');
-  if (e.target.closest('#a-view')) return overview();
+  if (e.target.closest('#a-view')) { stopPlay(); return overview(); }
   if (e.target.closest('#a-play')) return play();
   if (e.target.closest('#a-again')) return runPlan(true);
   const li = e.target.closest('.tl .stop');
-  if (li) openPlace(state.plan.items[+li.dataset.i].place.id);
+  if (li) { stopPlay(); openPlace(state.plan.items[+li.dataset.i].place.id); }
 });
 
 $('#basemap').addEventListener('click', (e) => {
