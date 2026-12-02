@@ -30,7 +30,7 @@ ICON.bus = ICON.hub;
 const MODE = { walk: '도보', bus: '순환버스', taxi: '택시' };
 const dark = (cat) => (cat === 'rest' ? ' dark' : ''); // 노란 바탕에는 어두운 글자
 
-const state = { tab: 'data', year: 'all', metric: 'count', survey: [], agg: null, area: null, plan: null, seed: 1, playing: false, blocks: [], base: 'pale' };
+const state = { tab: null, year: 'all', metric: 'count', survey: [], agg: null, area: null, plan: null, seed: 1, playing: false, blocks: [], base: 'pale' };
 const WIDE = matchMedia('(min-width: 761px)').matches;
 const VIEW = {
   gunma: { center: [138.98, 36.56], zoom: 8.7, pitch: 50, bearing: -10 },
@@ -59,7 +59,7 @@ const map = new maplibregl.Map({
     ],
     terrain: { source: 'dem', exaggeration: 1.5 },
   },
-  ...VIEW.gunma,
+  ...VIEW.kusatsu, // 첫 화면이 일정 만들기라서 草津에서 시작한다
   maxPitch: 75,
   attributionControl: false,
 });
@@ -450,7 +450,7 @@ function showPop(i, ms) {
     ${it.late ? '<span class="late">영업 종료 시각을 넘깁니다</span>' : ''}
     ${next ? `<div class="nx">${ICON[next.leg.mode]}<span>다음 · ${MODE[next.leg.mode]} ${next.leg.min}분 → ${esc(next.place.name)}</span></div>` : ''}
     <i class="bar" style="animation-duration:${ms}ms"></i></div>`;
-  pop = new maplibregl.Marker({ element: el, anchor: 'bottom', offset: [0, state.mascot ? -58 : -24], opacityWhenCovered: '1' }).setLngLat([pl.lng, pl.lat]).addTo(map);
+  pop = new maplibregl.Marker({ element: el, anchor: 'bottom', offset: [0, state.mascot ? -64 : -24], opacityWhenCovered: '1' }).setLngLat([pl.lng, pl.lat]).addTo(map);
 }
 
 async function play() {
@@ -582,6 +582,7 @@ function setTab(tab) {
 
   if (data) { lockTown(false); flyToken++; map.flyTo({ ...VIEW.gunma, duration: from === "data" ? 0 : 1600, freezeElevation: true }); }
   else if (trip) flyView(VIEW.kusatsu, 2400, () => overview(1100));
+  else if (from === null) lockTown(true); // 첫 화면: 지도가 이미 草津에 있으므로 움직이지 않는다
   else if (from !== 'plan') flyView(VIEW.kusatsu, from === 'data' ? 2400 : 1000);
 }
 
@@ -595,10 +596,20 @@ const tilesReady = (ms) => new Promise((done) => {
   const t = setTimeout(done, ms);
   map.once('idle', () => { clearTimeout(t); done(); });
 });
+// 지형 높이를 받기 전에 카메라를 움직이면 草津(해발 약 1,200m)에서는 카메라가 땅속에 놓인다 → 받을 때까지 잠깐 기다린다
+const terrainUp = () => new Promise((done) => {
+  const t0 = performance.now();
+  const check = () => (map.transform.elevation > 1 || performance.now() - t0 > 4000 ? done() : setTimeout(check, 100));
+  check();
+});
 async function flyView(v, ms, then) {
   const my = ++flyToken;
   map.once('moveend', () => my === flyToken && map.getZoom() >= 13.9 && lockTown(true));
-  if (map.getZoom() >= 11.5) return then ? then() : map.flyTo({ ...v, duration: ms * 0.5, freezeElevation: true });
+  if (map.getZoom() >= 11.5) {
+    await terrainUp();
+    if (my !== flyToken) return;
+    return then ? then() : map.flyTo({ ...v, duration: ms * 0.5, freezeElevation: true });
+  }
   map.flyTo({ center: v.center, zoom: 11.8, pitch: 40, bearing: v.bearing, duration: ms * 0.55, freezeElevation: true });
   await new Promise((done) => map.once('moveend', done));
   await tilesReady(3000);
@@ -709,7 +720,7 @@ map.once('style.load', async () => { // 타일이 다 뜰 때까지 기다리지
 
   await Promise.all([loadSurvey(), addTown()]);
   renderData();
-  setTab('data');
+  setTab('plan'); // 첫 화면
   state.ready = true;
 });
 
